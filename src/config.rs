@@ -86,6 +86,16 @@ pub struct LoadedConfig {
 /// in *outermost-first* order. The global `~/.shell-mcp.toml` is prepended
 /// when present.
 fn discover_config_files(cwd: &Path) -> Vec<PathBuf> {
+    discover_config_files_with_home(cwd, dirs::home_dir().as_deref())
+}
+
+/// Same as [`discover_config_files`], with the home directory passed in so
+/// tests do not depend on the host's real `$HOME`.
+///
+/// When `cwd` is inside the home directory, the walk up the tree reaches
+/// `~/.shell-mcp.toml` too. That file is listed once, in the global
+/// (outermost) position, never a second time as an in-tree config.
+fn discover_config_files_with_home(cwd: &Path, home: Option<&Path>) -> Vec<PathBuf> {
     let mut found_in_tree: Vec<PathBuf> = Vec::new();
     let mut cursor = Some(cwd.to_path_buf());
     while let Some(dir) = cursor {
@@ -99,9 +109,14 @@ fn discover_config_files(cwd: &Path) -> Vec<PathBuf> {
     found_in_tree.reverse();
 
     let mut all = Vec::new();
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = home {
         let global = home.join(CONFIG_FILENAME);
         if global.is_file() {
+            // Compare resolved paths so a symlinked home (or `/tmp` vs
+            // `/private/tmp` on macOS) still counts as the same file.
+            let global_resolved = global.canonicalize().unwrap_or_else(|_| global.clone());
+            found_in_tree
+                .retain(|p| p.canonicalize().unwrap_or_else(|_| p.clone()) != global_resolved);
             all.push(global);
         }
     }
@@ -288,6 +303,50 @@ allow = ["only-this"]
         assert!(loaded.allowlist.find_match(&tokens("only-this")).is_some());
         // Defaults are gone:
         assert!(loaded.allowlist.find_match(&tokens("pwd")).is_none());
+    }
+
+    #[test]
+    fn global_config_is_listed_once_when_cwd_is_under_home() {
+        let home = tempdir().unwrap();
+        let project = home.path().join("code").join("project");
+        std::fs::create_dir_all(&project).unwrap();
+
+        write(
+            &home.path().join(".shell-mcp.toml"),
+            r#"allow = ["global-cmd"]"#,
+        );
+        write(
+            &project.join(".shell-mcp.toml"),
+            r#"allow = ["project-cmd"]"#,
+        );
+
+        let found = discover_config_files_with_home(&project, Some(home.path()));
+        let in_home: Vec<_> = found
+            .iter()
+            .filter(|p| p.starts_with(home.path()))
+            .collect();
+
+        // Global first, project second, and the global file is not repeated.
+        assert_eq!(in_home.len(), 2);
+        assert_eq!(in_home[0].parent().unwrap(), home.path());
+        assert_eq!(in_home[1].parent().unwrap(), project);
+    }
+
+    #[test]
+    fn global_config_is_still_loaded_when_cwd_is_outside_home() {
+        let home = tempdir().unwrap();
+        let elsewhere = tempdir().unwrap();
+        write(
+            &home.path().join(".shell-mcp.toml"),
+            r#"allow = ["global-cmd"]"#,
+        );
+
+        let found = discover_config_files_with_home(elsewhere.path(), Some(home.path()));
+        let in_home: Vec<_> = found
+            .iter()
+            .filter(|p| p.starts_with(home.path()))
+            .collect();
+        assert_eq!(in_home.len(), 1);
     }
 
     #[test]
