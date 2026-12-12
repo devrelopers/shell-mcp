@@ -212,7 +212,7 @@ CI runs the full matrix on Ubuntu, macOS, and Windows on every push.
 
 ## Status
 
-v0.1.2. The MCP wire shape and the TOML schema are stable for the v0.1
+v0.1.3. The MCP wire shape and the TOML schema are stable for the v0.1
 series. Pipelines, environment variable controls, and per-rule timeouts are
 on the v0.2 roadmap.
 
